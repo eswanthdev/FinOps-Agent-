@@ -1,0 +1,849 @@
+--- Tools for python3 -m awslabs.billing_cost_management_mcp_server.server ---
+Tool: cost-explorer
+  Description: Retrieves AWS cost and usage data using the Cost Explorer API.
+
+IMPORTANT USAGE GUIDELINES:
+- Use UnblendedCost metric by default (not BlendedCost) unless user specifies otherwise
+- Exclude record_types 'Credit' and 'Refund' by default unless user requests inclusion
+- Choose DAILY granularity for periods <3 months, MONTHLY for longer periods
+- Start with high-level dimensions (SERVICE, LINKED_ACCOUNT) before detailed ones
+- Always remember that the end_date is exclusive
+
+USE THIS TOOL FOR:
+- **Historical cost trends** and spending analysis (any time period)
+- **Usage pattern analysis** over time
+- **Cost breakdown** by service, account, region, or any dimension
+- **Forecasting** future costs and usage
+- **Resource-level cost analysis** (last 14 days)
+- **Multi-dimensional cost analysis** with complex grouping
+
+## OPERATIONS
+
+1) getCostAndUsage — account-level historical cost/usage
+   Required: operation="getCostAndUsage", start_date, end_date, granularity, metrics
+   Optional: group_by, filter, next_token, max_pages
+   Example: {"operation": "getCostAndUsage", "start_date": "2024-01-01", "end_date": "2024-02-01", "granularity": "DAILY", "metrics": ["UnblendedCost"], "group_by": "[{"Type": "DIMENSION", "Key": "SERVICE"}]"}
+
+2. getCostAndUsageWithResources - Resource-level cost data (limited to last 14 days)
+   Required: operation="getCostAndUsageWithResources", filter, granularity, start_date, end_date
+   Optional: metrics, group_by
+   Notes: RESOURCE_ID must be included in either filter OR group_by parameters. This operation is limited to past 14 days of data from current date. Hourly granularity is only available for EC2-Instances resource-level data. All other resource-level data is available at daily granularity.
+   Example: {"operation": "getCostAndUsageWithResources", "start_date": "2025-08-07", "end_date": "2025-08-21", "granularity": "DAILY", "filter": "{"Dimensions": {"Key": "SERVICE", "Values": ["Amazon Elastic Compute Cloud - Compute"]}}", "group_by": "[{"Type": "DIMENSION", "Key": "RESOURCE_ID"}]"}
+   Returns: Cost data with resource-level granularity
+
+3. getDimensionValues - List of available values for specified dimension
+   Required: operation="getDimensionValues", dimension, start_date, end_date
+   Optional: context, search_string, filter, max_results
+   Example: {"operation": "getDimensionValues", "dimension": "SERVICE", "start_date": "2024-01-01", "end_date": "2024-02-01"}
+   Returns: List of values for specified dimension with automatic pagination
+
+4. getCostForecast - Future cost projections
+   Required: operation="getCostForecast", metric, granularity, start_date, end_date
+   Optional: filter, prediction_interval_level
+   Example: {"operation": "getCostForecast", "metric": "UNBLENDED_COST", "granularity": "MONTHLY", "start_date": "2025-08-22", "end_date": "2025-11-22"}
+   Notes: metric value for this operation should be in all caps
+   Returns: Cost forecast for specified time period and granularity
+
+5. getUsageForecast - Future usage projections
+   Required: operation="getUsageForecast", metric, granularity, start_date, end_date, filter
+   Optional: prediction_interval_level
+   Example 1: {"operation": "getUsageForecast", "metric": "USAGE_QUANTITY", "granularity": "MONTHLY", "start_date": "2025-08-22", "end_date": "2025-11-22", "filter": "{"Dimensions": {"Key": "USAGE_TYPE_GROUP", "Values": ["EC2-Instance"]}}"}
+   Example 2: {"operation": "getUsageForecast", "metric": "USAGE_QUANTITY", "granularity": "MONTHLY", "start_date": "2025-08-22", "end_date": "2025-11-22", "filter": "{"And": [{"Dimensions": {"Key": "SERVICE", "Values": ["Amazon Elastic Compute Cloud - Compute"]}}, {"Dimensions": {"Key": "USAGE_TYPE", "Values": ["BoxUsage:p4de.24xlarge"]}}]}"}
+   Example 3: {"operation": "getUsageForecast", "metric": "USAGE_QUANTITY", "granularity": "MONTHLY", "start_date": "2025-08-22", "end_date": "2025-11-22", "filter": "{"Dimensions": {"Key": "USAGE_TYPE", "Values": ["BoxUsage:p4de.24xlarge", "Reservation:p4de.24xlarge", "UnusedBox:p4de.24xlarge"]}}", "group_by": "[{"Type": "DIMENSION", "Key": "REGION"}]"}
+   Notes: Valid values for metric is: USAGE_QUANTITY, NORMALIZED_USAGE_AMOUNT. Valid values for granularity is: DAILY, MONTHLY. Filter is REQUIRED and must specify USAGE_TYPE or USAGE_TYPE_GROUP to define what usage units to forecast.
+   Returns: Usage forecast for specified time period and granularity
+
+6. getTagsOrValues - Available cost allocation tags or values
+   Required: operation="getTagsOrValues"
+   Optional: start_date, end_date, search_string, next_token, max_pages
+   Example 1: {"operation": "getTagsOrValues"}
+   Example 2: {"operation": "getTagsOrValues", "tag_key": "Environment"}
+   Returns: List of available cost allocation tags with automatic pagination. If tag values for a particular key are needed, pass the tag key as a parameter.
+
+8. getCostCategories - Available cost categories
+   Required: operation="getCostCategories", start_date, end_date
+   Optional: search_string, next_token, max_pages
+   Example: {"operation": "getCostCategories", "start_date": "2024-01-01", "end_date": "2024-08-01"}
+   Returns: List of available cost categories with automatic pagination
+
+9. getSavingsPlansUtilization - Savings Plans utilization data
+   Required: operation="getSavingsPlansUtilization", start_date, end_date
+   Optional: granularity, filter
+   Example: {"operation": "getSavingsPlansUtilization", "granularity": "MONTHLY"}
+   Notes: This operation supports only DAILY and MONTHLY granularity
+   Returns: Savings Plans utilization for the specified time period
+
+DIMENSION REFERENCE:
+- AZ: The Availability Zone (e.g., us-east-1a)
+- DATABASE_ENGINE: The Amazon RDS database (e.g., Aurora, MySQL)
+- DEPLOYMENT_OPTION: RDS deployment scope (SingleAZ, MultiAZ)
+- INSTANCE_TYPE: The EC2 instance type (e.g., m4.xlarge)
+- INSTANCE_TYPE_FAMILY: Family of instances (e.g., Compute Optimized, Memory Optimized)
+- LINKED_ACCOUNT: AWS member accounts
+- OPERATING_SYSTEM: OS type (e.g., Windows, Linux)
+- PLATFORM: EC2 operating system
+- PURCHASE_TYPE: Reservation type (e.g., On-Demand, Reserved)
+- REGION: AWS Region
+- SERVICE: AWS service (e.g., Amazon DynamoDB)
+- TAG: Cost allocation tag
+- TENANCY: EC2 tenancy (shared, dedicated)
+- USAGE_TYPE: Usage type (e.g., DataTransfer-In-Bytes)
+- RECORD_TYPE: Charge types (e.g., RI fees, usage costs)
+  Schema: {'properties': {'operation': {'type': 'string'}, 'start_date': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'end_date': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'granularity': {'default': 'DAILY', 'type': 'string'}, 'metrics': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'group_by': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'dimension': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'search_string': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_results': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}, 'next_token': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_pages': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}, 'metric': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'prediction_interval_level': {'default': 80, 'type': 'integer'}, 'tag_key': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'cost_category_name': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}}, 'required': ['operation'], 'type': 'object'}
+
+Tool: compute-optimizer
+  Description: Retrieves recommendations from AWS Compute Optimizer.
+
+IMPORTANT USAGE GUIDELINES:
+- Focus on recommendations with the highest estimated savings first
+- Include all relevant details when presenting specific recommendations
+
+USE THIS TOOL FOR:
+- **Performance optimization** (CPU, memory, network utilization analysis)
+- **Performance-based rightsizing** (not cost-based)
+
+DO NOT USE FOR: Cost optimization or idle detection (use cost-optimization-hub)
+
+This tool supports the following operations:
+1. get_ec2_instance_recommendations: Get recommendations for EC2 instances
+2. get_auto_scaling_group_recommendations: Get recommendations for Auto Scaling groups
+3. get_ebs_volume_recommendations: Get recommendations for EBS volumes
+4. get_lambda_function_recommendations: Get recommendations for Lambda functions
+5. get_rds_recommendations: Get recommendations for RDS instances
+6. get_ecs_service_recommendations: Get recommendations for ECS services
+
+Each operation can be filtered by AWS account IDs, regions, finding types, and more.
+
+Common finding types include:
+- UNDERPROVISIONED: The resource doesn't have enough capacity
+- OVERPROVISIONED: The resource has excess capacity and could be downsized
+- OPTIMIZED: The resource is already optimized
+- NOT_OPTIMIZED: The resource can be optimized but specific finding type isn't available
+  Schema: {'properties': {'operation': {'type': 'string'}, 'max_results': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}, 'filters': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'account_ids': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'next_token': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}}, 'required': ['operation'], 'type': 'object'}
+
+Tool: cost-optimization
+  Description: Retrieves cost optimization recommendations from AWS Cost Optimization Hub.
+
+IMPORTANT USAGE GUIDELINES:
+- Focus on recommendations with the highest estimated savings first
+- Include all relevant details when presenting specific recommendations
+
+USE THIS TOOL FOR:
+- **Idle/unused resource detection** (EC2, RDS, EBS, Lambda, etc.)
+- **Cost savings recommendations** (rightsizing, stopping, deleting resources)
+- **Reserved Instance and Savings Plans purchase recommendations**
+- **Cross-service cost optimization analysis**
+- **Monthly cost reduction opportunities**
+
+DO NOT USE FOR: Performance optimization (use compute-optimizer)
+
+Supported Operations:
+1. list_recommendation_summaries: High-level overview of savings opportunities grouped by a dimension
+2. list_recommendations: Detailed list of specific recommendations
+3. get_recommendation: Get detailed information about a specific recommendation
+
+IMPORTANT: 'list_recommendation_summaries' operation REQUIRES a 'group_by' parameter.
+Valid 'group_by' values: AccountId, Region, ActionType, ResourceType, RestartNeeded, RollbackPossible, ImplementationEffort
+
+CRITICAL PARAMETER REQUIREMENTS:
+- 'filters' parameter must be passed as JSON string format
+- 'max_results' must be integer (not string)
+- 'get_recommendation' requires both 'resource_id' AND 'resource_type' parameters
+- Service only available in us-east-1 region
+
+Available Filter Parameters (pass as JSON string):
+- resourceTypes: ['Ec2Instance', 'LambdaFunction', 'EbsVolume', 'EcsService', 'Ec2AutoScalingGroup', 'Ec2InstanceSavingsPlans', 'ComputeSavingsPlans', 'SageMakerSavingsPlans', 'Ec2ReservedInstances', 'RdsReservedInstances', 'OpenSearchReservedInstances', 'RedshiftReservedInstances', 'ElastiCacheReservedInstances', 'RdsDbInstanceStorage', 'RdsDbInstance', 'DynamoDbReservedCapacity', 'MemoryDbReservedInstances']
+- actionTypes: ['Rightsize', 'Stop', 'Upgrade', 'PurchaseSavingsPlans', 'PurchaseReservedInstances', 'MigrateToGraviton', 'Delete', 'ScaleIn']
+- implementationEfforts: ['VeryLow', 'Low', 'Medium', 'High', 'VeryHigh']
+- regions: AWS region codes (e.g., ["us-east-1", "us-west-2"])
+- accountIds: List of AWS account IDs
+- restartNeeded: boolean
+- rollbackPossible: boolean
+
+Cost Optimization Hub provides recommendations across multiple AWS services, including:
+- EC2 instances (right-sizing, Graviton migration)
+- EBS volumes (unused volumes, IOPS optimization)
+- RDS instances (right-sizing, engine optimization)
+- Lambda functions (memory size optimization)
+- SP/RI
+- And more
+
+Each recommendation includes:
+- The resource ARN and ID
+- The estimated monthly savings
+- The current state of the resource
+- The recommended state of the resource
+
+  Schema: {'properties': {'operation': {'type': 'string'}, 'resource_id': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'resource_type': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_results': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}, 'filters': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'group_by': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'include_all_recommendations': {'anyOf': [{'type': 'boolean'}, {'type': 'null'}], 'default': None}}, 'required': ['operation'], 'type': 'object'}
+
+Tool: storage-lens
+  Description: Query S3 Storage Lens metrics data using Athena SQL.
+
+IMPORTANT USAGE GUIDELINES:
+- Before using this tool, provide a 1-3 sentence explanation starting with "EXPLANATION:"
+- Use standard SQL syntax for Athena queries
+- Use {table} as a placeholder for the Storage Lens metrics table name
+- Perform aggregations (GROUP BY) when analyzing data across multiple dimensions
+
+This tool allows you to analyze S3 Storage Lens metrics data using SQL queries.
+Storage Lens provides metrics about your S3 storage, including:
+
+- Storage metrics: Total bytes, object counts by storage class
+- Cost optimization metrics: Transition opportunities, incomplete multipart uploads
+- Data protection metrics: Replication, versioning, encryption status
+- Activity metrics: Upload, download, and request metrics
+
+STORAGE LENS EXPORT SCHEMA:
+The Storage Lens export data has the following standard columns:
+- version_number: The version of the S3 Storage Lens metrics being used
+- configuration_id: The configuration_id of your S3 Storage Lens configuration
+- report_date: The date that the metrics were tracked
+- aws_account_number: Your AWS account number
+- aws_region: The AWS Region for which the metrics are being tracked
+- storage_class: The storage class (STANDARD, STANDARD_IA, GLACIER, etc.)
+- record_type: The type of artifact being reported (ACCOUNT, BUCKET, PREFIX, STORAGE_LENS_GROUP_BUCKET, STORAGE_LENS_GROUP_ACCOUNT)
+- record_value: The value of the record_type artifact (account ID, bucket name, prefix, or Storage Lens group ARN)
+- bucket_name: The name of the bucket (when record_type is BUCKET or PREFIX)
+- metric_name: The name of the metric (e.g., 'StorageBytes', 'ObjectCount', 'EncryptedStorageBytes')
+- metric_value: The numeric value of the metric
+
+IMPORTANT: Metrics are stored in rows, not columns. Each row represents one metric value for a specific combination of dimensions.
+
+Environment variables:
+- STORAGE_LENS_MANIFEST_LOCATION: S3 URI to manifest file or folder (required)
+- STORAGE_LENS_OUTPUT_LOCATION: S3 location for Athena query results (optional)
+
+Example queries:
+1. Top 10 buckets by storage size:
+   SELECT
+       bucket_name,
+       SUM(CAST(metric_value AS BIGINT)) as total_size
+   FROM {table}
+   WHERE metric_name = 'StorageBytes'
+   GROUP BY bucket_name
+   ORDER BY total_size DESC
+   LIMIT 10
+
+2. Storage distribution by storage class:
+   SELECT
+       storage_class,
+       SUM(CAST(metric_value AS BIGINT)) as total_size
+   FROM {table}
+   WHERE metric_name = 'StorageBytes'
+   GROUP BY storage_class
+   ORDER BY total_size DESC
+
+3. Buckets with incomplete multipart uploads:
+   SELECT
+       bucket_name,
+       SUM(CAST(metric_value AS BIGINT)) as incomplete_bytes
+   FROM {table}
+   WHERE metric_name = 'IncompleteMultipartUploadStorageBytes'
+     AND CAST(metric_value AS BIGINT) > 0
+   GROUP BY bucket_name
+   ORDER BY incomplete_bytes DESC
+
+4. Storage Distribution by Region and Storage Class:
+   SELECT
+       aws_region,
+       storage_class,
+       SUM(CAST(metric_value AS BIGINT)) as total_bytes
+   FROM {table}
+   WHERE metric_name = 'StorageBytes'
+   GROUP BY aws_region, storage_class
+   ORDER BY total_bytes DESC
+
+5. Object Lifecycle Management Opportunities:
+   SELECT
+       aws_region,
+       storage_class,
+       SUM(CASE WHEN metric_name = 'NonCurrentVersionStorageBytes' THEN CAST(metric_value AS BIGINT) ELSE 0 END) as noncurrent_bytes,
+       SUM(CASE WHEN metric_name = 'StorageBytes' THEN CAST(metric_value AS BIGINT) ELSE 0 END) as total_bytes
+   FROM {table}
+   WHERE metric_name IN ('NonCurrentVersionStorageBytes', 'StorageBytes')
+   GROUP BY aws_region, storage_class
+   HAVING SUM(CASE WHEN metric_name = 'NonCurrentVersionStorageBytes' THEN CAST(metric_value AS BIGINT) ELSE 0 END) > 0
+   ORDER BY noncurrent_bytes DESC
+
+6. Lifecycle Rule Analysis:
+   SELECT
+       bucket_name,
+       SUM(CASE WHEN metric_name = 'TotalLifecycleRuleCount' THEN CAST(metric_value AS INTEGER) ELSE 0 END) as lifecycle_rule_count,
+       SUM(CASE WHEN metric_name = 'StorageBytes' THEN CAST(metric_value AS BIGINT) ELSE 0 END) as total_bytes
+   FROM {table}
+   WHERE metric_name IN ('TotalLifecycleRuleCount', 'StorageBytes')
+   GROUP BY bucket_name
+   ORDER BY lifecycle_rule_count ASC, total_bytes DESC
+  Schema: {'properties': {'query': {'type': 'string'}, 'manifest_location': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'output_location': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'database_name': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'table_name': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}}, 'required': ['query'], 'type': 'object'}
+
+Tool: aws-pricing
+  Description: Comprehensive AWS pricing analysis tool that provides access to AWS service pricing information and cost analysis capabilities.
+
+This tool supports four main operations:
+1. get_service_codes: Get a comprehensive list of AWS service codes from the AWS Price List API
+2. get_service_attributes: Get filterable attributes for a specific AWS service's pricing
+3. get_attribute_values: Get all valid values for a specific attribute of an AWS service
+4. get_pricing_from_api: Get detailed pricing information from AWS Price List API with optional filters
+
+USE THE OPERATIONS IN THIS ORDER:
+1. get_service_codes: Entry point - discover available AWS services and their unique service codes. Note that service codes may not match your expectations, so it's best to get service codes first.
+2. get_service_attributes: Second step - understand which dimensions affect pricing for a chosen service
+3. get_attribute_values: Third step - get possible values you can use in pricing filters
+4. get_pricing_from_api: Final step - retrieve actual pricing data based on service and filters
+**If you deviate from this order of operations, you will struggle to form the correct filters, and you will not get results from the API**
+
+IMPORTANT GUIDELINES:
+- When retrieving foundation model pricing, always use the latest models for comparison
+- For database compatibility with services, only include confirmed supported databases
+- Providing less information is better than giving incorrect information
+- Price list APIs can return large data volumes. Use narrower filters to retrieve less data when possible
+- Service codes often differ from AWS console names (e.g., 'AmazonES' for OpenSearch)
+
+ARGS:
+      ctx: The MCP context object
+      operation: The pricing operation to perform ('get_service_codes', 'get_service_attributes', 'get_attribute_values', 'get_pricing_from_api')
+      service_code: AWS service code (e.g., 'AmazonEC2', 'AmazonS3', 'AmazonES'). Required for get_service_attributes, get_attribute_values, and get_pricing_from_api operations.
+      attribute_name: Attribute name (e.g., 'instanceType', 'location', 'storageClass'). Required for get_attribute_values operation.
+      region: AWS region (e.g., 'us-east-1', 'us-west-2', 'eu-west-1'). Required for get_pricing_from_api operation.
+      filters: Optional filters for pricing queries. Format: {'instanceType': 't3.medium', 'location': 'US East (N. Virginia)'}
+
+RETURNS:
+        Dict containing the pricing information
+
+SUPPORTED AWS PRICING API REGIONS:
+- Classic partition: us-east-1, eu-central-1, ap-southeast-1
+- China partition: cn-northwest-1
+The tool automatically maps your region to the nearest pricing endpoint.
+  Schema: {'properties': {'operation': {'type': 'string'}, 'service_code': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'attribute_name': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'region': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'filters': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_results': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}}, 'required': ['operation'], 'type': 'object'}
+
+Tool: bcm-pricing-calc
+  Description: Allows working with workload estimates using the AWS Billing and Cost Management Pricing Calculator API.
+
+IMPORTANT USAGE GUIDELINES:
+- Always first check the rate preference setting for the authorized principal by calling the get_preferences operation.
+- DO NOT state assumptions about Free Tier API
+
+USE THIS TOOL FOR:
+- Listing available **workload estimates** for the logged in account.
+- **Filter list of available workload estimates** using name, status, created date, or expiration date.
+- Get **details of a workload estimate**.
+- Get the list of **services, usage type, operation, and usage amount** modeled within a workload estimate.
+- Get **rate preferences** set for Pricing Calculator. These rate preferences denote what rate preferences can be used by each account type in your organization.
+
+## OPERATIONS
+
+1) list_workload_estimates - list of available workload estimates
+   Required: operation="list_workload_estimates"
+   Optional: created_after, created_before, expires_after, expires_before, status_filter, name_filter, name_match_option, next_token, max_results
+   Returns: List of all workload estimates for the account.
+
+2) get_workload_estimate - get details of a workload estimate
+   Required: operation="get_workload_estimate", identifier
+   Returns: Details of a specific workload estimate.
+
+3) list_workload_estimate_usage - list of modeled usage lines within a workload estimate
+   Required: operation="get_workload_estimate", identifier
+   Optional: usage_account_id_filter, service_code_filter, usage_type_filter, operation_filter, location_filter, usage_group_filter, next_token, max_results
+   Returns: List of usage associated with a workload estimate.
+
+4) get_preferences - get the rate preferences available to an account
+   Required: operation="get_preferences"
+   Returns: Retrieves the current preferences for AWS Billing and Cost Management Pricing Calculator.
+
+  Schema: {'properties': {'operation': {'type': 'string'}, 'identifier': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'created_after': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'created_before': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'expires_after': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'expires_before': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'status_filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'name_filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'name_match_option': {'default': 'CONTAINS', 'type': 'string'}, 'usage_account_id_filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'service_code_filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'usage_type_filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'operation_filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'location_filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'usage_group_filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'next_token': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_results': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}, 'max_pages': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}}, 'required': ['operation'], 'type': 'object'}
+
+Tool: budgets
+  Description: Retrieves AWS budget information using the AWS Budgets API.
+
+This tool uses the DescribeBudgets API to retrieve all budgets for an account.
+
+The API returns information about:
+- Budget names, types, and time periods
+- Budget limits (amount and unit)
+- Current actual spend
+- Forecasted spend
+- Cost filters applied to budgets
+
+With this information, you can determine which budgets have been exceeded or are projected to exceed their limits.
+
+The tool automatically retrieves the AWS account ID of the calling identity or uses the provided account_id.
+  Schema: {'properties': {'budget_name': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_results': {'default': 100, 'type': 'integer'}, 'account_id': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}}, 'type': 'object'}
+
+Tool: cost-anomaly
+  Description: Retrieves AWS cost anomalies using the Cost Explorer GetAnomalies API.
+
+This tool allows you to retrieve cost anomalies detected on your AWS account during a specified time period.
+Anomalies are available for up to 90 days.
+
+You can filter anomalies by:
+- Date range (required)
+- Monitor ARN (optional)
+- Feedback status (optional)
+- Total impact (optional)
+
+Feedback status options:
+- YES: Anomalies marked as accurate
+- NO: Anomalies marked as inaccurate
+- PLANNED_ACTIVITY: Anomalies marked as planned activities
+  Schema: {'properties': {'start_date': {'type': 'string'}, 'end_date': {'type': 'string'}, 'monitor_arn': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'feedback': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_results': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}, 'total_impact_operator': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'total_impact_start': {'anyOf': [{'type': 'number'}, {'type': 'null'}], 'default': None}, 'total_impact_end': {'anyOf': [{'type': 'number'}, {'type': 'null'}], 'default': None}}, 'required': ['start_date', 'end_date'], 'type': 'object'}
+
+Tool: cost-comparison
+  Description: Retrieves AWS cost comparisons between two one-month periods.
+
+Do not use this tool except for comparing the costs of one month to the costs of another month. This tool should not be used for week-over-week or quarter-over-quarter (e.g., comparing Q2 vs. Q1) analysis.
+
+USE THIS TOOL ONLY FOR:
+- **Month-to-month cost variance analysis** (e.g., January vs February)
+- **Root cause analysis** of cost changes between specific months
+- **Detailed cost driver identification** (what exactly caused the cost change)
+- **Service-level impact analysis** for month-over-month changes
+- **Executive reporting** on monthly cost variances
+
+STRICT LIMITATIONS:
+- ONLY compares exactly one month to another month
+- Both periods must start on 1st day of month, end on 1st day of next month
+- Cannot compare weeks, quarters, or custom periods
+- DO NOT USE for general cost analysis or flexible time periods
+
+This tool supports two main operations:
+1. getCostAndUsageComparisons: Compare costs between two time periods with flexible grouping and filtering
+2. getCostComparisonDrivers: Identify key factors driving cost changes between two time periods
+
+Both operations require:
+- BaselineTimePeriod: Earlier time period for comparison (must be exactly one month)
+- ComparisonTimePeriod: Later time period for comparison (must be exactly one month)
+- MetricForComparison: The cost metric to compare (e.g., BlendedCost, UnblendedCost)
+
+Supported metrics for comparison include:
+- AmortizedCost: Costs with upfront and recurring reservation fees spread across the period
+- BlendedCost: Average cost of all usage throughout the billing period
+- NetAmortizedCost: Amortized cost after discounts
+- NetUnblendedCost: Unblended cost after discounts
+- NormalizedUsageAmount: Normalized usage amount
+- UnblendedCost: Actual costs incurred during the specified period
+- UsageQuantity: Usage amounts in their respective units
+
+You can group results by dimensions such as:
+- SERVICE: AWS service (e.g., Amazon EC2, Amazon S3)
+- LINKED_ACCOUNT: Member accounts in an organization
+- REGION: AWS Region
+- USAGE_TYPE: Type of usage (e.g., BoxUsage:t2.micro)
+- INSTANCE_TYPE: EC2 instance type (e.g., t2.micro, m5.large)
+- PLATFORM: Operating system (e.g., Windows, Linux)
+- TENANCY: Instance tenancy (e.g., shared, dedicated)
+- RECORD_TYPE: Record type (e.g., Usage, Credit, Tax)
+- LEGAL_ENTITY_NAME: AWS seller of record
+
+Note:
+- Time periods must start and end on the first day of a month, with a duration of exactly one month
+- The getCostComparisonDrivers operation automatically includes SERVICE and USAGE_TYPE dimensions
+- Data is available for the last 13 months, or up to 38 months if multi-year data is enabled
+  Schema: {'properties': {'operation': {'type': 'string'}, 'baseline_start_date': {'type': 'string'}, 'baseline_end_date': {'type': 'string'}, 'comparison_start_date': {'type': 'string'}, 'comparison_end_date': {'type': 'string'}, 'metric_for_comparison': {'type': 'string'}, 'group_by': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_results': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}, 'billing_view_arn': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}}, 'required': ['operation', 'baseline_start_date', 'baseline_end_date', 'comparison_start_date', 'comparison_end_date', 'metric_for_comparison'], 'type': 'object'}
+
+Tool: free-tier-usage
+  Description: Retrieves AWS Free Tier usage information using the Free Tier Usage API.
+
+This tool provides insights into your AWS Free Tier usage across services:
+
+1. get_free_tier_usage: Shows your current Free Tier usage across AWS services
+   - Helps identify where you are approaching Free Tier limits
+   - Shows actual usage against Free Tier allocations
+   - Supports filtering by service, region, or usage type
+   - Possible Dimensions values are: 'SERVICE'|'OPERATION'|'USAGE_TYPE'|'REGION'|'FREE_TIER_TYPE'|'DESCRIPTION'|'USAGE_PERCENTAGE'
+   - Possible MatchOptions are: 'EQUALS'|'STARTS_WITH'|'ENDS_WITH'|'CONTAINS'|'GREATER_THAN_OR_EQUAL'
+
+  Schema: {'properties': {'operation': {'default': 'get_free_tier_usage', 'type': 'string'}, 'filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_results': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}}, 'type': 'object'}
+
+Tool: rec-details
+  Description: Get detailed cost optimization recommendation with integrated data from multiple AWS services.
+
+This tool combines data from:
+- Cost Optimization Hub (base recommendation)
+- AWS Compute Optimizer (detailed metrics for compute resources)
+- Cost Explorer (Savings Plans/RI purchase recommendations)
+
+It provides comprehensive analysis with utilization metrics, savings calculations, and implementation guidance.
+
+RESPONSE FORMATTING INSTRUCTIONS:
+The tool may return both raw recommendation data and a formatting template.
+When presenting the recommendation:
+1. If a template is provided, use it to organize your response
+2. If no template is provided, structure your response in a clear, logical manner
+3. Always include key information like resource details, savings amounts, and implementation steps
+4. Ensure all numeric values (costs, savings, metrics) are included
+5. Add natural language explanations to make the information more accessible
+  Schema: {'properties': {'recommendation_id': {'type': 'string'}}, 'required': ['recommendation_id'], 'type': 'object'}
+
+Tool: ri-performance
+  Description: Retrieves AWS Reserved Instance (RI) coverage and utilization data using the Cost Explorer API.
+
+This tool provides insights into your Reserved Instance (RI) and Savings Plans usage patterns through two main operations:
+
+1. get_reservation_coverage: Shows how much of your eligible usage is covered by RIs
+   - Helps identify opportunities to purchase additional RIs
+   - Supports grouping by dimensions like REGION, INSTANCE_TYPE, etc.
+   - Can filter by specific services, regions, or instance types
+
+2. get_reservation_utilization: Shows how effectively you're using your purchased RIs
+   - Reveals underutilized or idle reserved capacity
+   - Can be grouped by SUBSCRIPTION_ID to see utilization per RI
+   - Helps identify RIs that could be modified or sold in the marketplace
+
+Supported dimensions for grouping reservation coverage:
+- AZ: Availability Zone
+- INSTANCE_TYPE: Instance type (e.g., m4.xlarge)
+- LINKED_ACCOUNT: Member accounts in organization
+- PLATFORM: Operating system
+- REGION: AWS Region
+- SERVICE: AWS service (EC2, RDS, etc.)
+- TENANCY: Instance tenancy (default, dedicated)
+
+Reservation utilization can only be grouped by SUBSCRIPTION_ID.
+  Schema: {'properties': {'operation': {'type': 'string'}, 'start_date': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'end_date': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'granularity': {'default': 'DAILY', 'type': 'string'}, 'metrics': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'group_by': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'sort_by': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_results': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}}, 'required': ['operation'], 'type': 'object'}
+
+Tool: sp-performance
+  Description: Tool that retrieves AWS Savings Plans coverage and utilization data using the Cost Explorer API.
+
+This tool provides insights into your Savings Plans usage patterns through three main operations:
+
+1. get_savings_plans_coverage: Shows how much of your eligible usage is covered by Savings Plans
+2. get_savings_plans_utilization: Shows overall utilization metrics for your Savings Plans
+3. get_savings_plans_utilization_details: Shows detailed per-Savings Plan utilization
+  Schema: {'properties': {'operation': {'type': 'string'}, 'start_date': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'end_date': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'granularity': {'default': 'DAILY', 'type': 'string'}, 'metrics': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'group_by': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'filter': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}, 'max_results': {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}}, 'required': ['operation'], 'type': 'object'}
+
+Tool: session-sql
+  Description: Execute SQL queries on the persistent session database.
+
+This tool queries tables created by other tools (like cost_explorer_sql) within the current session.
+All tools share the same database, allowing cross-tool data analysis and joins.
+
+Use this tool to:
+- Query tables created by cost_explorer_sql and other tools
+- Join data from multiple AWS APIs
+- Perform complex analysis across different data sources
+
+Common queries:
+- SELECT name FROM sqlite_master WHERE type='table' -- List all tables
+- SELECT * FROM [table_name] LIMIT 10 -- Preview table data
+  Schema: {'properties': {'query': {'type': 'string'}, 'schema': {'anyOf': [{'items': {'type': 'string'}, 'type': 'array'}, {'type': 'null'}], 'default': None}, 'data': {'anyOf': [{'items': {'items': {}, 'type': 'array'}, 'type': 'array'}, {'type': 'null'}], 'default': None}, 'table_name': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None}}, 'required': ['query'], 'type': 'object'}
+
+--- Tools for python3 -m awslabs.cost_explorer_mcp_server.server ---
+Tool: get_today_date
+  Description: Retrieve current date information in UTC time zone.
+
+    This tool retrieves the current date in YYYY-MM-DD format and the current month in YYYY-MM format.
+    It's useful for calculating relevent date when user ask last N months/days.
+
+    Args:
+        ctx: MCP context
+
+    Returns:
+        Dictionary containing today's date and current month
+
+  Schema: {'properties': {}, 'title': 'get_today_dateArguments', 'type': 'object'}
+
+Tool: get_dimension_values
+  Description: Retrieve available dimension values for AWS Cost Explorer.
+
+    This tool retrieves all available and valid values for a specified dimension (e.g., SERVICE, REGION)
+    over a period of time. This is useful for validating filter values or exploring available options
+    for cost analysis.
+
+    Args:
+        ctx: MCP context
+        date_range: The billing period start and end dates in YYYY-MM-DD format
+        dimension: The dimension key to retrieve values for (e.g., SERVICE, REGION, LINKED_ACCOUNT)
+
+    Returns:
+        Dictionary containing the dimension name and list of available values
+
+  Schema: {'$defs': {'DateRange': {'description': 'Date range model for cost queries.', 'properties': {'start_date': {'description': 'The start date of the billing period in YYYY-MM-DD format. Defaults to last month, if not provided.', 'title': 'Start Date', 'type': 'string'}, 'end_date': {'description': 'The end date of the billing period in YYYY-MM-DD format.', 'title': 'End Date', 'type': 'string'}}, 'required': ['start_date', 'end_date'], 'title': 'DateRange', 'type': 'object'}, 'DimensionKey': {'description': 'Dimension key model.', 'properties': {'dimension_key': {'description': 'The name of the dimension to retrieve values for. Valid values are AZ, BILLING_ENTITY, CACHE_ENGINE, DEPLOYMENT_OPTION, DATABASE_ENGINE, INSTANCE_TYPE, INSTANCE_TYPE_FAMILY, INVOICING_ENTITY, LEGAL_ENTITY_NAME, LINKED_ACCOUNT, OPERATING_SYSTEM, OPERATION, PLATFORM, PURCHASE_TYPE, RESERVATION_ID, SAVINGS_PLAN_ARN, SAVINGS_PLANS_TYPE, SERVICE, TENANCY, USAGE_TYPE, USAGE_TYPE_GROUP, REGION, RECORD_TYPE.', 'title': 'Dimension Key', 'type': 'string'}}, 'required': ['dimension_key'], 'title': 'DimensionKey', 'type': 'object'}}, 'properties': {'date_range': {'$ref': '#/$defs/DateRange'}, 'dimension': {'$ref': '#/$defs/DimensionKey'}}, 'required': ['date_range', 'dimension'], 'title': 'get_dimension_valuesArguments', 'type': 'object'}
+
+Tool: get_tag_values
+  Description: Retrieve available tag values for AWS Cost Explorer.
+
+    This tool retrieves all available values for a specified tag key over a period of time.
+    This is useful for validating tag filter values or exploring available tag options for cost analysis.
+
+    Args:
+        ctx: MCP context
+        date_range: The billing period start and end dates in YYYY-MM-DD format
+        tag_key: The tag key to retrieve values for
+
+    Returns:
+        Dictionary containing the tag key and list of available values
+
+  Schema: {'$defs': {'DateRange': {'description': 'Date range model for cost queries.', 'properties': {'start_date': {'description': 'The start date of the billing period in YYYY-MM-DD format. Defaults to last month, if not provided.', 'title': 'Start Date', 'type': 'string'}, 'end_date': {'description': 'The end date of the billing period in YYYY-MM-DD format.', 'title': 'End Date', 'type': 'string'}}, 'required': ['start_date', 'end_date'], 'title': 'DateRange', 'type': 'object'}}, 'properties': {'date_range': {'$ref': '#/$defs/DateRange'}, 'tag_key': {'description': 'The tag key to retrieve values for', 'title': 'Tag Key', 'type': 'string'}}, 'required': ['date_range', 'tag_key'], 'title': 'get_tag_valuesArguments', 'type': 'object'}
+
+Tool: get_cost_forecast
+  Description: Retrieve AWS cost forecasts based on historical usage patterns.
+
+    This tool generates cost forecasts for future periods using AWS Cost Explorer's machine learning models.
+    Forecasts are based on your historical usage patterns and can help with budget planning and cost optimization.
+
+    Important granularity limits:
+    - DAILY forecasts: Maximum 3 months into the future
+    - MONTHLY forecasts: Maximum 12 months into the future
+
+    Note: The forecast start date must be equal to or no later than the current date, while the end date
+    must be in the future. AWS automatically uses available historical data to generate forecasts.
+    Forecasts return total costs and cannot be grouped by dimensions like services or regions.
+
+    Example: Get monthly cost forecast for EC2 services for next quarter
+        await get_cost_forecast(
+            ctx=context,
+            date_range={
+                "start_date": "2025-06-19",  # Today or earlier
+                "end_date": "2025-09-30"     # Future date
+            },
+            granularity="MONTHLY",
+            filter_expression={
+                "Dimensions": {
+                    "Key": "SERVICE",
+                    "Values": ["Amazon Elastic Compute Cloud - Compute"],
+                    "MatchOptions": ["EQUALS"]
+                }
+            },
+            metric="UNBLENDED_COST",
+            prediction_interval_level=80
+        )
+
+    Args:
+        ctx: MCP context
+        date_range: The forecast period dates in YYYY-MM-DD format (start_date <= today, end_date > today)
+        granularity: The granularity at which forecast data is aggregated (DAILY, MONTHLY)
+        filter_expression: Filter criteria as a Python dictionary
+        metric: Cost metric to forecast (UNBLENDED_COST, AMORTIZED_COST, etc.)
+        prediction_interval_level: Confidence level for prediction intervals (80 or 95)
+
+    Returns:
+        Dictionary containing forecast data with confidence intervals and metadata
+
+  Schema: {'$defs': {'DateRange': {'description': 'Date range model for cost queries.', 'properties': {'start_date': {'description': 'The start date of the billing period in YYYY-MM-DD format. Defaults to last month, if not provided.', 'title': 'Start Date', 'type': 'string'}, 'end_date': {'description': 'The end date of the billing period in YYYY-MM-DD format.', 'title': 'End Date', 'type': 'string'}}, 'required': ['start_date', 'end_date'], 'title': 'DateRange', 'type': 'object'}}, 'properties': {'date_range': {'$ref': '#/$defs/DateRange'}, 'granularity': {'default': 'MONTHLY', 'description': 'The granularity at which forecast data is aggregated. Valid values are DAILY and MONTHLY. DAILY forecasts support up to 3 months, MONTHLY forecasts support up to 12 months. If not provided, defaults to MONTHLY.', 'title': 'Granularity', 'type': 'string'}, 'filter_expression': {'anyOf': [{'additionalProperties': True, 'type': 'object'}, {'type': 'null'}], 'default': None, 'description': 'Filter criteria as a Python dictionary to narrow down AWS cost forecasts. Supports filtering by Dimensions (SERVICE, REGION, etc.), Tags, or CostCategories. You can use logical operators (And, Or, Not) for complex filters. Same format as get_cost_and_usage filter_expression.', 'title': 'Filter Expression'}, 'metric': {'default': 'UNBLENDED_COST', 'description': 'The metric to forecast. Valid values are AMORTIZED_COST,BLENDED_COST,NET_AMORTIZED_COST,NET_UNBLENDED_COST,UNBLENDED_COST. Note: UsageQuantity forecasting is not supported by AWS Cost Explorer.', 'title': 'Metric', 'type': 'string'}, 'prediction_interval_level': {'default': 80, 'description': 'The confidence level for the forecast prediction interval. Valid values are 80 and 95. Higher values provide wider confidence ranges.', 'title': 'Prediction Interval Level', 'type': 'integer'}}, 'required': ['date_range'], 'title': 'get_cost_forecastArguments', 'type': 'object'}
+
+Tool: get_cost_and_usage_comparisons
+  Description: Compare AWS costs and usage between two time periods.
+
+    This tool compares cost and usage data between a baseline period and a comparison period,
+    providing percentage changes and absolute differences. Both periods must be exactly one month
+    and start/end on the first day of a month. The tool also provides detailed cost drivers
+    when available, showing what specific factors contributed to cost changes.
+
+    Important requirements:
+    - Both periods must be exactly one month duration
+    - Dates must start and end on the first day of a month (e.g., 2025-01-01 to 2025-02-01)
+    - Maximum lookback of 13 months (38 months if multi-year data enabled)
+    - Start dates must be equal to or no later than current date
+
+    Example: Compare January 2025 vs December 2024 EC2 costs
+        await get_cost_and_usage_comparisons(
+            ctx=context,
+            baseline_date_range={
+                "start_date": "2024-12-01",  # December 2024
+                "end_date": "2025-01-01"
+            },
+            comparison_date_range={
+                "start_date": "2025-01-01",  # January 2025
+                "end_date": "2025-02-01"
+            },
+            metric_for_comparison="UnblendedCost",
+            group_by={"Type": "DIMENSION", "Key": "SERVICE"},
+            filter_expression={
+                "Dimensions": {
+                    "Key": "SERVICE",
+                    "Values": ["Amazon Elastic Compute Cloud - Compute"],
+                    "MatchOptions": ["EQUALS"]
+                }
+            }
+        )
+
+    Args:
+        ctx: MCP context
+        baseline_date_range: The reference period for comparison (exactly one month)
+        comparison_date_range: The comparison period (exactly one month)
+        metric_for_comparison: Cost metric to compare (UnblendedCost, BlendedCost, etc.)
+        group_by: Either a dictionary with Type and Key, or simply a string key to group by
+        filter_expression: Filter criteria as a Python dictionary
+
+    Returns:
+        Dictionary containing comparison data with percentage changes, absolute differences,
+        and detailed cost drivers when available
+
+  Schema: {'$defs': {'DateRange': {'description': 'Date range model for cost queries.', 'properties': {'start_date': {'description': 'The start date of the billing period in YYYY-MM-DD format. Defaults to last month, if not provided.', 'title': 'Start Date', 'type': 'string'}, 'end_date': {'description': 'The end date of the billing period in YYYY-MM-DD format.', 'title': 'End Date', 'type': 'string'}}, 'required': ['start_date', 'end_date'], 'title': 'DateRange', 'type': 'object'}}, 'properties': {'baseline_date_range': {'$ref': '#/$defs/DateRange'}, 'comparison_date_range': {'$ref': '#/$defs/DateRange'}, 'metric_for_comparison': {'default': 'UnblendedCost', 'description': 'The cost and usage metric to compare. Valid values are AmortizedCost, BlendedCost, NetAmortizedCost, NetUnblendedCost, UnblendedCost, UsageQuantity.', 'title': 'Metric For Comparison', 'type': 'string'}, 'group_by': {'anyOf': [{'additionalProperties': {'type': 'string'}, 'type': 'object'}, {'type': 'string'}, {'type': 'null'}], 'default': 'SERVICE', 'description': "Either a dictionary with Type and Key for grouping comparisons, or simply a string key to group by (which will default to DIMENSION type). Example dictionary: {'Type': 'DIMENSION', 'Key': 'SERVICE'}. Example string: 'SERVICE'.", 'title': 'Group By'}, 'filter_expression': {'anyOf': [{'additionalProperties': True, 'type': 'object'}, {'type': 'null'}], 'default': None, 'description': 'Filter criteria as a Python dictionary to narrow down AWS cost comparisons. Supports filtering by Dimensions (SERVICE, REGION, etc.), Tags, or CostCategories. You can use logical operators (And, Or, Not) for complex filters. Same format as get_cost_and_usage filter_expression.', 'title': 'Filter Expression'}}, 'required': ['baseline_date_range', 'comparison_date_range'], 'title': 'get_cost_and_usage_comparisonsArguments', 'type': 'object'}
+
+Tool: get_cost_comparison_drivers
+  Description: Analyze what drove cost changes between two time periods.
+
+    This tool provides detailed analysis of the TOP 10 most significant cost drivers
+    that caused changes between periods. AWS returns only the most impactful drivers
+    to focus on the changes that matter most for cost optimization.
+
+    The tool provides rich insights including:
+    - Top 10 most significant cost drivers across all services (or filtered subset)
+    - Specific usage types that drove changes (e.g., "BoxUsage:c5.large", "NatGateway-Hours")
+    - Multiple driver types: usage changes, savings plan impacts, enterprise discounts, support fees
+    - Both cost and usage quantity changes with units (hours, GB-months, etc.)
+    - Context about what infrastructure components changed
+    - Detailed breakdown of usage patterns vs pricing changes
+
+    Can be used with or without filters:
+    - Without filters: Shows top 10 cost drivers across ALL services
+    - With filters: Shows top 10 cost drivers within the filtered scope
+    - Multiple services: Can filter to multiple services and get top 10 within that scope
+
+    Both periods must be exactly one month and start/end on the first day of a month.
+
+    Important requirements:
+    - Both periods must be exactly one month duration
+    - Dates must start and end on the first day of a month (e.g., 2025-01-01 to 2025-02-01)
+    - Maximum lookback of 13 months (38 months if multi-year data enabled)
+    - Start dates must be equal to or no later than current date
+    - Results limited to top 10 most significant drivers (no pagination)
+
+    Example: Analyze top 10 cost drivers across all services
+        await get_cost_comparison_drivers(
+            ctx=context,
+            baseline_date_range={
+                "start_date": "2024-12-01",  # December 2024
+                "end_date": "2025-01-01"
+            },
+            comparison_date_range={
+                "start_date": "2025-01-01",  # January 2025
+                "end_date": "2025-02-01"
+            },
+            metric_for_comparison="UnblendedCost",
+            group_by={"Type": "DIMENSION", "Key": "SERVICE"}
+            # No filter = top 10 drivers across all services
+        )
+
+    Example: Analyze top 10 cost drivers for specific services
+        await get_cost_comparison_drivers(
+            ctx=context,
+            baseline_date_range={
+                "start_date": "2024-12-01",
+                "end_date": "2025-01-01"
+            },
+            comparison_date_range={
+                "start_date": "2025-01-01",
+                "end_date": "2025-02-01"
+            },
+            metric_for_comparison="UnblendedCost",
+            group_by={"Type": "DIMENSION", "Key": "SERVICE"},
+            filter_expression={
+                "Dimensions": {
+                    "Key": "SERVICE",
+                    "Values": ["Amazon Elastic Compute Cloud - Compute", "Amazon Simple Storage Service"],
+                    "MatchOptions": ["EQUALS"]
+                }
+            }
+        )
+
+    Args:
+        ctx: MCP context
+        baseline_date_range: The reference period for comparison (exactly one month)
+        comparison_date_range: The comparison period (exactly one month)
+        metric_for_comparison: Cost metric to analyze drivers for (UnblendedCost, BlendedCost, etc.)
+        group_by: Either a dictionary with Type and Key, or simply a string key to group by
+        filter_expression: Filter criteria as a Python dictionary
+
+    Returns:
+        with specific usage types, usage quantity changes, driver types (savings plans, discounts, usage changes, support fees), and contextual information
+
+  Schema: {'$defs': {'DateRange': {'description': 'Date range model for cost queries.', 'properties': {'start_date': {'description': 'The start date of the billing period in YYYY-MM-DD format. Defaults to last month, if not provided.', 'title': 'Start Date', 'type': 'string'}, 'end_date': {'description': 'The end date of the billing period in YYYY-MM-DD format.', 'title': 'End Date', 'type': 'string'}}, 'required': ['start_date', 'end_date'], 'title': 'DateRange', 'type': 'object'}}, 'properties': {'baseline_date_range': {'$ref': '#/$defs/DateRange'}, 'comparison_date_range': {'$ref': '#/$defs/DateRange'}, 'metric_for_comparison': {'default': 'UnblendedCost', 'description': 'The cost and usage metric to analyze drivers for. Valid values are AmortizedCost, BlendedCost, NetAmortizedCost, NetUnblendedCost, UnblendedCost, UsageQuantity.', 'title': 'Metric For Comparison', 'type': 'string'}, 'group_by': {'anyOf': [{'additionalProperties': {'type': 'string'}, 'type': 'object'}, {'type': 'string'}, {'type': 'null'}], 'default': 'SERVICE', 'description': "Either a dictionary with Type and Key for grouping driver analysis, or simply a string key to group by (which will default to DIMENSION type). Example dictionary: {'Type': 'DIMENSION', 'Key': 'SERVICE'}. Example string: 'SERVICE'.", 'title': 'Group By'}, 'filter_expression': {'anyOf': [{'additionalProperties': True, 'type': 'object'}, {'type': 'null'}], 'default': None, 'description': 'Filter criteria as a Python dictionary to narrow down AWS cost driver analysis. Supports filtering by Dimensions (SERVICE, REGION, etc.), Tags, or CostCategories. You can use logical operators (And, Or, Not) for complex filters. Same format as get_cost_and_usage filter_expression.', 'title': 'Filter Expression'}}, 'required': ['baseline_date_range', 'comparison_date_range'], 'title': 'get_cost_comparison_driversArguments', 'type': 'object'}
+
+Tool: get_cost_and_usage
+  Description: Retrieve AWS cost and usage data.
+
+    This tool retrieves AWS cost and usage data for AWS services during a specified billing period,
+    with optional filtering and grouping. It dynamically generates cost reports tailored to specific needs
+    by specifying parameters such as granularity, billing period dates, and filter criteria.
+
+    Note: The end_date is treated as inclusive in this tool, meaning if you specify an end_date of
+    "2025-01-31", the results will include data for January 31st. This differs from the AWS Cost Explorer
+    API which treats end_date as exclusive.
+
+    IMPORTANT: When using UsageQuantity metric, AWS aggregates usage numbers without considering units.
+    This makes results meaningless when different usage types have different units (e.g., EC2 compute hours
+    vs data transfer GB). For meaningful UsageQuantity results, you MUST be very specific with filtering, including USAGE_TYPE or USAGE_TYPE_GROUP.
+
+    Example: Get monthly costs for EC2 and S3 services in us-east-1 for May 2025
+        await get_cost_and_usage(
+            ctx=context,
+            date_range={
+                "start_date": "2025-05-01",
+                "end_date": "2025-05-31"
+            },
+            granularity="MONTHLY",
+            group_by={"Type": "DIMENSION", "Key": "SERVICE"},
+            filter_expression={
+                "And": [
+                    {
+                        "Dimensions": {
+                            "Key": "SERVICE",
+                            "Values": ["Amazon Elastic Compute Cloud - Compute", "Amazon Simple Storage Service"],
+                            "MatchOptions": ["EQUALS"]
+                        }
+                    },
+                    {
+                        "Dimensions": {
+                            "Key": "REGION",
+                            "Values": ["us-east-1"],
+                            "MatchOptions": ["EQUALS"]
+                        }
+                    }
+                ]
+            },
+            metric="UnblendedCost"
+        )
+
+    Example: Get meaningful UsageQuantity for specific EC2 instance usage
+        await get_cost_and_usage(
+            ctx=context,
+            {
+            "date_range": {
+                "start_date": "2025-05-01",
+                "end_date": "2025-05-31"
+            },
+            "filter_expression": {
+                "And": [
+                {
+                    "Dimensions": {
+                    "Values": [
+                        "Amazon Elastic Compute Cloud - Compute"
+                    ],
+                    "Key": "SERVICE",
+                    "MatchOptions": [
+                        "EQUALS"
+                    ]
+                    }
+                },
+                {
+                    "Dimensions": {
+                    "Values": [
+                        "EC2: Running Hours"
+                    ],
+                    "Key": "USAGE_TYPE_GROUP",
+                    "MatchOptions": [
+                        "EQUALS"
+                    ]
+                    }
+                }
+                ]
+            },
+            "metric": "UsageQuantity",
+            "group_by": "USAGE_TYPE",
+            "granularity": "MONTHLY"
+            }
+
+    Args:
+        ctx: MCP context
+        date_range: The billing period start and end dates in YYYY-MM-DD format (end date is inclusive)
+        granularity: The granularity at which cost data is aggregated (DAILY, MONTHLY, HOURLY)
+        group_by: Either a dictionary with Type and Key, or simply a string key to group by
+        filter_expression: Filter criteria as a Python dictionary
+        metric: Cost metric to use (UnblendedCost, BlendedCost, etc.)
+
+    Returns:
+        Dictionary containing cost report data grouped according to the specified parameters
+
+  Schema: {'$defs': {'DateRange': {'description': 'Date range model for cost queries.', 'properties': {'start_date': {'description': 'The start date of the billing period in YYYY-MM-DD format. Defaults to last month, if not provided.', 'title': 'Start Date', 'type': 'string'}, 'end_date': {'description': 'The end date of the billing period in YYYY-MM-DD format.', 'title': 'End Date', 'type': 'string'}}, 'required': ['start_date', 'end_date'], 'title': 'DateRange', 'type': 'object'}}, 'properties': {'date_range': {'$ref': '#/$defs/DateRange'}, 'granularity': {'default': 'MONTHLY', 'description': 'The granularity at which cost data is aggregated. Valid values are DAILY, MONTHLY, HOURLY. If not provided, defaults to MONTHLY.', 'title': 'Granularity', 'type': 'string'}, 'group_by': {'anyOf': [{'additionalProperties': {'type': 'string'}, 'type': 'object'}, {'type': 'string'}, {'type': 'null'}], 'default': 'SERVICE', 'description': "Either a dictionary with Type and Key for grouping costs, or simply a string key to group by (which will default to DIMENSION type). Example dictionary: {'Type': 'DIMENSION', 'Key': 'SERVICE'}. Example string: 'SERVICE'.", 'title': 'Group By'}, 'filter_expression': {'anyOf': [{'additionalProperties': True, 'type': 'object'}, {'type': 'null'}], 'default': None, 'description': "Filter criteria as a Python dictionary to narrow down AWS costs. Supports filtering by Dimensions (SERVICE, REGION, etc.), Tags, or CostCategories. You can use logical operators (And, Or, Not) for complex filters. MatchOptions validation: For Dimensions, valid values are ['EQUALS', 'CASE_SENSITIVE']. For Tags and CostCategories, valid values are ['EQUALS', 'ABSENT', 'CASE_SENSITIVE'] (defaults to EQUALS and CASE_SENSITIVE). Examples: 1) Simple service filter: {'Dimensions': {'Key': 'SERVICE', 'Values': ['Amazon Elastic Compute Cloud - Compute', 'Amazon Simple Storage Service'], 'MatchOptions': ['EQUALS']}}. 2) Region filter: {'Dimensions': {'Key': 'REGION', 'Values': ['us-east-1'], 'MatchOptions': ['EQUALS']}}. 3) Combined filter: {'And': [{'Dimensions': {'Key': 'SERVICE', 'Values': ['Amazon Elastic Compute Cloud - Compute'], 'MatchOptions': ['EQUALS']}}, {'Dimensions': {'Key': 'REGION', 'Values': ['us-east-1'], 'MatchOptions': ['EQUALS']}}]}.", 'title': 'Filter Expression'}, 'metric': {'default': 'UnblendedCost', 'description': 'The metric to return in the query. Valid values are AmortizedCost, BlendedCost, NetAmortizedCost, NetUnblendedCost, UnblendedCost, UsageQuantity. IMPORTANT: For UsageQuantity, the service aggregates usage numbers without considering units, making results meaningless when mixing different unit types (e.g., compute hours + data transfer GB). To get meaningful UsageQuantity metrics, you MUST filter by USAGE_TYPE or group by USAGE_TYPE/USAGE_TYPE_GROUP to ensure consistent units.', 'title': 'Metric', 'type': 'string'}}, 'required': ['date_range'], 'title': 'get_cost_and_usageArguments', 'type': 'object'}

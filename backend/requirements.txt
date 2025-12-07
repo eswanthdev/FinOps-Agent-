@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+boto3
+mcp
+httpx
+awslabs-billing-cost-management-mcp-server
